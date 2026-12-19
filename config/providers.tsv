@@ -1,0 +1,19 @@
+mkdir -p config
+cat <<'EOF' > config/providers.tsv
+animedekho.tv	https://animedekho.tv/episode/{slug}-{season}x{ep}/	hindi
+animedekho.app	https://animedekho.app/episode/{slug}-{season}x{ep}/	hindi
+ani.me	https://ani.me/watch/{slug}/episode-{ep}	any
+deadtoons.online	https://deadtoons.online/episode/{slug}-{season}x{ep}/	hindi
+netmirror	https://netmirror.app/watch/{slug}/episode-{ep}	any
+animesuge.io	https://animesuge.io/anime/{slug}/ep-{ep}	any
+animesalt.app	https://animesalt.app/episode/{slug}-{season}x{ep}/	hindi
+animesalt.tv	https://animesalt.tv/episode/{slug}-{season}x{ep}/	hindi
+animesalt.to	https://animesalt.to/episode/{slug}-{season}x{ep}/	hindi
+9anime	https://9animetv.to/watch/{slug}-episode-{ep}	any
+kissanime	https://kissanime.com.ru/Anime/{slug}/Episode-{ep}	any
+miruro.tv	https://miruro.tv/watch/{slug}/episode-{ep}	any
+gogoanime	https://gogoanime3.co/{slug}-episode-{ep}	any
+bitchute	https://www.bitchute.com/video/{slug}-{ep}/	any
+animeflix	https://animeflix.live/watch/{slug}-episode-{ep}	any
+anime4u	https://anime4u.vip/watch/{slug}-episode-{ep}	any
+EOF
