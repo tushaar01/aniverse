@@ -89,4 +89,11 @@ if [ ! -d "$cfg" ]; then
     say "Example config files copied to $cfg"
 fi
 
+# providers config from repo, if missing in user config
+if [ -f "$here/config/providers.tsv" ] && [ ! -f "$cfg/providers.tsv" ]; then
+    mkdir -p "$cfg"
+    cp "$here/config/providers.tsv" "$cfg/providers.tsv"
+    say "Providers config copied to $cfg/providers.tsv"
+fi
+
 say "Done: AniVerse $(aniverse -V 2>/dev/null || echo "installed, open a new terminal if the command is not found")"
