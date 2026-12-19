@@ -1,0 +1,102 @@
+.TH ANIVERSE 1 "2026" "aniverse 1.0.0" "User Commands"
+.SH NAME
+aniverse \- watch anime in Hindi, English or Japanese from the terminal
+.SH SYNOPSIS
+.B aniverse
+[\fIoptions\fR] [\fIquery\fR]
+.SH DESCRIPTION
+AniVerse searches anime with the AniList API and plays or downloads episodes in the language you choose. Hindi dubs come from official uploads resolved by yt-dlp, English dubs and the original Japanese audio with English subtitles come from the same provider ani-cli uses.
+.SH LANGUAGE
+.TP
+.BR \-L ", " \-\-lang " \fIlanguage\fR"
+hindi, english or japanese. A menu is shown when it is not given.
+.TP
+.B \-\-hindi
+Hindi dub.
+.TP
+.BR \-\-english ", " \-\-dub
+English dub.
+.TP
+.BR \-\-japanese ", " \-\-sub
+Original audio with English subtitles.
+.SH OPTIONS
+.TP
+.BR \-c ", " \-\-continue
+Continue watching from history.
+.TP
+.BR \-d ", " \-\-download
+Download instead of playing.
+.TP
+.BR \-D ", " \-\-delete
+Delete history.
+.TP
+.BR \-l ", " \-\-logview
+Show logs.
+.TP
+.BR \-s ", " \-\-syncplay
+Use Syncplay.
+.TP
+.BR \-S ", " \-\-select\-nth " \fIn\fR"
+Select the nth entry.
+.TP
+.BR \-q ", " \-\-quality " \fIq\fR"
+best, worst, or a height such as 720.
+.TP
+.BR \-v ", " \-\-vlc
+Use VLC.
+.TP
+.BR \-e ", " \-\-episode ", " \-r ", " \-\-range " \fIep\fR"
+Episode or range, for example 2, 5\-6, "5 6" or \-1 for the last.
+.TP
+.B \-\-pick
+Choose between all matching Hindi uploads.
+.TP
+.B \-\-channel \fIregex\fR
+Hindi: accept only uploads from matching channels (default muse).
+.TP
+.B \-\-any\-channel
+Hindi: accept any channel.
+.TP
+.B \-\-skip
+Skip intros with ani\-skip (mpv only).
+.TP
+.BR \-\-rofi ", " \-\-dmenu
+Use rofi or dmenu instead of fzf.
+.TP
+.B \-\-no\-detach
+Do not detach the player.
+.TP
+.B \-\-exit\-after\-play
+Exit with the player's exit code.
+.TP
+.B \-\-no\-logo
+Do not print the banner.
+.TP
+.BR \-N ", " \-\-nextep\-countdown
+Show the next episode countdown.
+.TP
+.BR \-U ", " \-\-update
+Update the script from ANIVERSE_UPDATE_URL.
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.TP
+.BR \-h ", " \-\-help
+Show help.
+.SH FILES
+.TP
+.I ~/.config/aniverse/config
+Optional shell file with export ANIVERSE_* lines.
+.TP
+.I ~/.config/aniverse/sources.tsv
+Hindi playlists: anilist_id, playlist_url, optional offset (tab separated).
+.TP
+.I ~/.config/aniverse/providers.tsv
+Your own url templates: name, template with {slug} {season} {ep}, language (tab separated).
+.TP
+.I ~/.local/state/aniverse/aniverse-hsts
+Watch history.
+.SH ENVIRONMENT
+All settings are ANIVERSE_* variables, see the README for the full table.
+.SH LICENSE
+GPL\-3.0\-or\-later. Based on ani\-cli and ani\-hindi\-cli.

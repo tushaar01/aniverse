@@ -1,0 +1,16 @@
+# Copy to ~/.config/aniverse/config (this file is sourced by aniverse, plain shell syntax)
+# Uncomment what you want to change.
+
+# Default language: hindi, english or japanese. Leave unset to get a menu every time.
+# export ANIVERSE_LANG=hindi
+
+# export ANIVERSE_QUALITY=720
+# export ANIVERSE_PLAYER=mpv
+# export ANIVERSE_DOWNLOAD_DIR="$HOME/Videos/anime"
+# export ANIVERSE_NO_LOGO=1
+
+# Hindi: only accept uploads from these channels (regex). Empty = any channel.
+# export ANIVERSE_CHANNEL_FILTER='muse|animax'
+
+# Season number used by {season} in providers.tsv
+# export ANIVERSE_SEASON=1

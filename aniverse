@@ -1,0 +1,1054 @@
+#!/bin/sh
+#
+# AniVerse - watch anime in Hindi, English or Japanese from your terminal.
+#
+# Copyright (C) 2026 YASH (https://github.com/tushaar01)
+# Combines ani-hindi-cli (YASH, GPL-3.0) and ani-cli (https://github.com/pystardust/ani-cli, GPL-3.0).
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <http://www.gnu.org/licenses/>.
+
+# shellcheck disable=SC2016 # the GraphQL queries are meant to stay literal
+version_number="1.0.0"
+
+# UI
+
+# shellcheck disable=SC2086
+# $1 = prompt, $2 = multi select flag (for fzf/rofi), $3 = extra flags by user
+menu() {
+    case "$menu_program" in
+        fzf) fzf --reverse --cycle --prompt "$1" $2 $3 ;;
+        rofi) rofi -sort -dmenu -i -p "$1" $2 $3 ;;
+        dmenu) dmenu -l 20 -p "$1" $3 ;;
+        *) "$menu_program" $3 "$1" ;;
+    esac
+}
+
+# provide menu. input format is either (ep_list) or (number \t id \t name)
+nth() {
+    _stdin=$(cat -)
+    [ -z "$_stdin" ] && return 1
+    _line_count="$(printf "%s\n" "$_stdin" | wc -l | tr -d "[:space:]")"
+    [ "$_line_count" -eq 1 ] && printf "%s" "$_stdin" | cut -f 2,3 && return 0
+    _prompt="$1"
+    [ $# -ne 1 ] && _multi_flag="$2"
+    _line=$(printf "%s" "$_stdin" | cut -f 1,3 | tr '\t' ' ' | menu "$_prompt" "$_multi_flag" "$menu_extra_flags" | cut -d " " -f 1)
+    _line_start=$(printf "%s" "$_line" | head -n 1)
+    _line_end=$(printf "%s" "$_line" | tail -n 1)
+    [ -n "$_line" ] || return 1
+    if [ "$_line_start" = "$_line_end" ]; then
+        printf "%s" "$_stdin" | grep -E '^'"${_line}"'($|[[:space:]])' | cut -f 2,3 || return 1
+    else
+        printf "%s" "$_stdin" | sed -n '/^'"${_line_start}"'$/,/^'"${_line_end}$"'/p' || return 1
+    fi
+}
+
+die() {
+    printf "\33[2K\r\033[1;31m%s\033[0m\n" "$*" >&2
+    exit 1
+}
+
+info() {
+    printf "\33[2K\r\033[1;34m%s\033[0m\n" "$*"
+}
+
+warn() {
+    printf "\33[2K\r\033[1;33m%s\033[0m\n" "$*" >&2
+}
+
+help_info() {
+    cat <<EOF
+
+    AniVerse $version_number - anime in Hindi, English or Japanese
+
+    Usage:
+    ${0##*/} [options] [query]
+    ${0##*/} [query] [options]
+    ${0##*/} [options] [query] [options]
+
+    Language:
+      -L, --lang <hindi|english|japanese>
+        Choose the language (asked from a menu if you don't pass it)
+      --hindi
+        Hindi dub (official uploads resolved by yt-dlp)
+      --english, --dub
+        English dub
+      --japanese, --sub
+        Original Japanese audio with English subtitles
+
+    Options:
+      -c, --continue
+        Continue watching from history
+      -d, --download
+        Download the video instead of playing it
+      -D, --delete
+        Delete history
+      -l, --logview
+        Show logs
+      -s, --syncplay
+        Use Syncplay to watch with friends
+      -S, --select-nth
+        Select nth entry
+      -q, --quality
+        Specify the video quality (best, worst, 360, 480, 720, 1080)
+      -v, --vlc
+        Use VLC to play the video
+      -V, --version
+        Show the version of the script
+      -h, --help
+        Show this help message and exit
+      -e, --episode, -r, --range
+        Specify the episode(s) to watch (e.g. 2, 5-6, "5 6", -1 for the last one)
+      --pick
+        Choose between all matching uploads instead of taking the first one
+      --channel <regex>
+        Hindi: only accept uploads whose channel name matches this regex (default: muse)
+      --any-channel
+        Hindi: accept uploads from any channel (many are unofficial re-uploads)
+      --skip
+        Use ani-skip to skip the intro of the episode (mpv only)
+      --rofi
+        Use rofi instead of fzf for the interactive menu
+      --dmenu
+        Use dmenu instead of fzf for the interactive menu
+      --no-detach
+        Don't detach the player (useful for in-terminal playback, mpv only)
+      --exit-after-play
+        Exit the player, and return the player exit code (useful for non interactive scenarios)
+      --no-logo
+        Don't print the banner
+      -N, --nextep-countdown
+        Display a countdown to the next episode (original release schedule)
+      -U, --update
+        Update the script (needs ANIVERSE_UPDATE_URL)
+
+    Some example usages:
+      ${0##*/} naruto
+      ${0##*/} --hindi -q 720 doraemon
+      ${0##*/} --japanese -S 2 one piece
+      ${0##*/} --dub -e 5-6 blue lock
+      ${0##*/} -d -e 2 --hindi death note
+      ${0##*/} -c
+      ${0##*/} --hindi --channel 'muse|animax' demon slayer -e 5-6
+
+EOF
+    exit 0
+}
+
+version_info() {
+    printf "%s\n" "$version_number"
+    exit 0
+}
+
+show_logo() {
+    [ "$no_logo" = 1 ] && return 0
+    [ -t 1 ] || return 0
+    printf "\033[1;36m"
+    cat <<'EOF'
+    _            _ __     __
+   / \    _ __  (_)\ \   / /  ___   _ __  ___   ___
+  / _ \  | '_ \ | | \ \ / /  / _ \ | '__|/ __| / _ \
+ / ___ \ | | | || |  \ V /  |  __/ | |   \__ \|  __/
+/_/   \_\|_| |_||_|   \_/    \___| |_|   |___/ \___|
+EOF
+    printf "\033[1;33m  Hindi * English * Japanese  |  by YASH :: YASHIFIE.ME\033[0m\n\n"
+}
+
+# Bookkeeping
+
+update_script() {
+    [ -n "$update_url" ] || die "No update URL set. Export ANIVERSE_UPDATE_URL=<raw url of the aniverse script> first."
+    info "Checking for update.."
+    update="$(curl --fail-with-body -sL -A "$agent_al" "$update_url")" || die "Connection error: $update"
+    new_version="$(printf "%s" "$update" | sed -nE 's|^version_number="([^"]+)"$|\1|p')"
+    [ -z "$new_version" ] && die "Invalid response."
+    update="$(printf "%s\n" "$update" | diff -u "$0" -)"
+    if [ -z "$update" ]; then
+        info "Script is up to date :) ($version_number)"
+    else
+        if printf "%s\n" "$update" | patch "$0" -; then
+            info "Updated: $version_number -> $new_version"
+        else
+            die "Failed to update. Read the above line!"
+        fi
+    fi
+    exit 0
+}
+
+# checks if dependencies are present
+dep_ch() {
+    command -v "$1" >/dev/null || die "Program $1 not found. Please install it."
+}
+
+# checks for deps in order and returns the first available. format is "prog_a,prog_b,prog_c"
+dep_ch_failover() {
+    [ -z "$1" ] && return 1
+    prog=${1%%,*}
+    command -v "$prog" >/dev/null 2>&1 && printf "%s" "$prog" && return 0
+    [ -e "$prog" ] && printf "%s" "$prog" && return 0
+    [ "$1" != "$prog" ] && dep_ch_failover "${1#*,}"
+}
+
+need_ytdlp() {
+    [ -n "$ytdlp_exe" ] && return 0
+    ytdlp_exe=$(dep_ch_failover "yt-dlp") || die "Program yt-dlp not found. Please install it."
+}
+
+cleanup() {
+    [ "$player_function" = "android_mpv" ] && : >"/storage/emulated/0/mpv/mpv.config.mp4" 2>/dev/null
+    tput sgr0               # clears colors
+    rm -f "${histfile}.new" # remove temp logfile
+}
+
+# $1 = language as typed by the user, prints hindi, english or japanese
+norm_lang() {
+    case "$(printf "%s" "$1" | tr '[:upper:]' '[:lower:]')" in
+        hindi | hi | h) printf "hindi" ;;
+        english | eng | en | e | dub) printf "english" ;;
+        japanese | jpn | jp | ja | j | sub | original) printf "japanese" ;;
+        *) return 1 ;;
+    esac
+}
+
+choose_lang() {
+    _cl="$(printf "hindi (dub)\nenglish (dub)\njapanese (original audio, english subs)" | menu "Select language: " "" "$menu_extra_flags" | cut -d " " -f 1)"
+    [ -n "$_cl" ] || exit 1
+    lang="$(norm_lang "$_cl")" || exit 1
+}
+
+# METADATA (AniList public API, used for every language)
+
+# $1 = graphql query, $2 = variables as json
+anilist_curl() {
+    _al_body="$(jq -cn --arg q "$1" --argjson v "$2" '{query:$q,variables:$v}')" || return 1
+    _al_resp="$(curl -sL -A "$agent_al" --max-time 15 -H 'Content-Type: application/json' -H 'Accept: application/json' -d "$_al_body" "$anilist_api")" || die "Connection error: could not reach AniList"
+    [ -n "$_al_resp" ] || die "Connection error: empty response from AniList"
+    printf "%s" "$_al_resp" | jq -e '.errors | not' >/dev/null 2>&1 || die "AniList error: $(printf "%s" "$_al_resp" | jq -r '.errors[0].message // "invalid response"' 2>/dev/null)"
+    printf "%s" "$_al_resp"
+}
+
+# output format: id \t title
+anilist_search() {
+    _q='query($s:String){Page(perPage:25){media(search:$s,type:ANIME,isAdult:false,sort:SEARCH_MATCH){id title{romaji english}}}}'
+    _resp="$(anilist_curl "$_q" "$(jq -cn --arg s "$1" '{s:$s}')")" || return 1
+    printf "%s" "$_resp" | jq -r 'def clean: tostring | gsub("[\\t\\n\\r]";" ");
+        .data.Page.media[] | [.id, (.title.english // .title.romaji)] | map(clean) | join("\t")'
+}
+
+# output format: english title \t romaji title \t released episodes \t next episode \t seconds until it \t status \t mal id
+anilist_info() {
+    case "$1" in
+        '' | *[!0-9]*) return 1 ;;
+    esac
+    _q='query($id:Int){Media(id:$id,type:ANIME){idMal title{romaji english} episodes status nextAiringEpisode{episode timeUntilAiring}}}'
+    _resp="$(anilist_curl "$_q" "$(jq -cn --argjson id "$1" '{id:$id}')")" || return 1
+    printf "%s" "$_resp" | jq -r 'def clean: tostring | gsub("[\\t\\n\\r]";" ");
+        .data.Media // empty | [(.title.english // .title.romaji),
+        (.title.romaji // .title.english),
+        (if (.nextAiringEpisode.episode // 0) > 0 then .nextAiringEpisode.episode - 1 else (.episodes // 0) end),
+        (.nextAiringEpisode.episode // 0), (.nextAiringEpisode.timeUntilAiring // 0), (.status // "UNKNOWN"), (.idMal // 0)] | map(clean) | join("\t")'
+}
+
+# $1 = number of released episodes, output is one episode per line
+make_ep_list() {
+    _i=1
+    while [ "$_i" -le "$1" ]; do
+        printf "%s\n" "$_i"
+        _i=$((_i + 1))
+    done
+}
+
+# provide countdown for the next episode (original release schedule)
+time_until_next_ep() {
+    _query="$(printf "%s" "$*" | tr '+' ' ')"
+    _q='query($s:String){Page(perPage:10){media(search:$s,type:ANIME,isAdult:false,sort:SEARCH_MATCH){title{romaji english} status nextAiringEpisode{episode timeUntilAiring}}}}'
+    _resp="$(anilist_curl "$_q" "$(jq -cn --arg s "$_query" '{s:$s}')")" || exit 1
+    printf "%s" "$_resp" | jq -r 'def clean: tostring | gsub("[\\t\\n\\r]";" ");
+        .data.Page.media[] | [(.title.english // .title.romaji), (.title.romaji // .title.english), (.status // "UNKNOWN"),
+        (.nextAiringEpisode.episode // 0), (.nextAiringEpisode.timeUntilAiring // 0)] | map(clean) | join("\t")' |
+        while IFS="$tab" read -r _en _jp _st _ne _secs; do
+            case "$_st" in
+                RELEASING) _color="33" ;;
+                FINISHED) _color="32" ;;
+                *) _color="36" ;;
+            esac
+            printf "Eng: %s\n" "$_en"
+            printf "Jpn: %s\n" "$_jp"
+            printf "Status: \033[1;%sm%s\033[0m\n" "$_color" "$_st"
+            if [ "$_ne" -gt 0 ] 2>/dev/null; then
+                printf "Next: Episode %s in \033[1;%sm%sd %sh %sm\033[0m (original release)\n" "$_ne" "$_color" "$((_secs / 86400))" "$((_secs % 86400 / 3600))" "$((_secs % 3600 / 60))"
+            else
+                printf "Next: N/A\n"
+            fi
+            printf "\n"
+        done
+    exit 0
+}
+
+# PROVIDER: HINDI (official uploads & playlists, resolved by yt-dlp)
+
+# $1 = quality setting, prints a yt-dlp format that may merge video and audio
+ytdl_format() {
+    _h="${1%p}"
+    case "$_h" in
+        best) printf "bv*+ba/b" ;;
+        worst) printf "wv*+wa/w" ;;
+        '' | *[!0-9]*) printf "bv*+ba/b" ;;
+        *) printf "bv*[height<=%s]+ba/b[height<=%s]/b" "$_h" "$_h" ;;
+    esac
+}
+
+# $1 = quality setting, prints a yt-dlp format that is a single file (for players that cannot merge)
+ytdl_format_single() {
+    _h="${1%p}"
+    case "$_h" in
+        worst) printf "w" ;;
+        '' | *[!0-9]* | best) printf "b" ;;
+        *) printf "b[height<=%s]/b" "$_h" ;;
+    esac
+}
+
+# reads "url \t channel \t seconds \t title" on stdin, prints "url \t channel | length | title"
+# $1 = episode regex (empty = accept all titles)
+filter_uploads() {
+    while IFS="$tab" read -r _u_url _u_chan _u_dur _u_title; do
+        [ -n "$_u_url" ] || continue
+        if [ -n "$1" ]; then
+            printf "%s\n" "$_u_title" | grep -qiE "$hindi_keyword" || continue
+            printf "%s\n" "$_u_title" | grep -qiE "$1" || continue
+        fi
+        [ -z "$channel_filter" ] || printf "%s\n" "$_u_chan" | grep -qiE "$channel_filter" || continue
+        _u_dur="${_u_dur%.*}"
+        case "$_u_dur" in
+            '' | *[!0-9]*) _u_len="?" ;;
+            *)
+                [ "$_u_dur" -ge "$min_duration" ] || continue
+                _u_len="$((_u_dur / 60))min"
+                ;;
+        esac
+        printf "%s\t%s | %s | %s\n" "$_u_url" "$_u_chan" "$_u_len" "$_u_title"
+    done
+}
+
+# $1 = title, $2 = episode number
+youtube_source() {
+    _ys_rx="((^|[^a-z0-9])(ep|episode|e)|s[0-9]+e)[ ._#:-]*0*$2([^0-9]|\$)"
+    "$ytdlp_exe" --flat-playlist --no-warnings --ignore-errors \
+        --print "%(webpage_url,url)s${tab}%(uploader,channel)s${tab}%(duration)s${tab}%(title)s" \
+        "ytsearch${search_depth}:$1 episode $2 $hindi_keyword dubbed" 2>/dev/null </dev/null | filter_uploads "$_ys_rx"
+}
+
+# user supplied official playlists, format of the file: anilist_id \t playlist_url \t optional episode offset
+# $1 = anilist id, $2 = episode number
+playlist_source() {
+    [ -f "$sources_file" ] || return 0
+    while IFS="$tab" read -r _pl_id _pl_url _pl_off _; do
+        [ "$_pl_id" = "$1" ] || continue
+        case "${_pl_off:-0}" in
+            *[!0-9-]*) continue ;;
+        esac
+        _pl_idx=$(($2 - ${_pl_off:-0}))
+        [ "$_pl_idx" -ge 1 ] || continue
+        "$ytdlp_exe" --flat-playlist --no-warnings --ignore-errors --playlist-items "$_pl_idx" \
+            --print "%(webpage_url,url)s${tab}%(uploader,channel)s${tab}%(duration)s${tab}%(title)s" \
+            "$_pl_url" 2>/dev/null </dev/null | filter_uploads ""
+    done <"$sources_file"
+}
+
+# PROVIDER: CUSTOM (your own url templates from providers.tsv, resolved by yt-dlp)
+# file format: name \t url template ({slug} {season} {ep}) \t language (hindi|english|japanese|any, default any)
+# $1 = episode number
+custom_sources() {
+    [ -f "$providers_file" ] || return 0
+    need_ytdlp
+    _cs_slug="$(printf "%s" "$title_en" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]\{1,\}/-/g; s/^-//; s/-$//')"
+    while IFS="$tab" read -r _cs_name _cs_tpl _cs_lang _; do
+        case "$_cs_name" in '' | '#'*) continue ;; esac
+        [ -n "$_cs_tpl" ] || continue
+        case "${_cs_lang:-any}" in any | "$lang") ;; *) continue ;; esac
+        _cs_url="$(printf "%s" "$_cs_tpl" | sed "s|{slug}|$_cs_slug|g; s|{season}|$season|g; s|{ep}|$1|g")"
+        _cs_code="$(curl -sIL --max-time 5 -o /dev/null -w '%{http_code}' "$_cs_url" 2>/dev/null || echo 000)"
+        case "$_cs_code" in 200 | 301 | 302) ;; *) continue ;; esac
+        "$ytdlp_exe" --simulate "$_cs_url" </dev/null >/dev/null 2>&1 || continue
+        printf "%s\t%s | ? | %s S%sE%s\n" "$_cs_url" "$_cs_name" "$title_en" "$season" "$1"
+    done <"$providers_file"
+}
+
+# $1 = episode number, prints every candidate upload, best guess first
+find_hindi_sources() {
+    _fs_out="$(playlist_source "$anime_id" "$1")"
+    [ -z "$_fs_out" ] && _fs_out="$(custom_sources "$1")"
+    [ -z "$_fs_out" ] && _fs_out="$(youtube_source "$title_en" "$1")"
+    [ -z "$_fs_out" ] && [ "$title_ro" != "$title_en" ] && _fs_out="$(youtube_source "$title_ro" "$1")"
+    printf "%s" "$_fs_out"
+}
+
+# takes the candidates in $sources, sets video_link (and ytdl=1)
+pick_source() {
+    if [ "$pick" = 1 ]; then
+        video_link=$(printf "%s\n" "$sources" | nl -w 2 | sed 's/^[[:space:]]//' | nth "Select upload: " | cut -f 1)
+        [ -n "$video_link" ] || die "No upload selected"
+    else
+        video_link=$(printf "%s\n" "$sources" | head -n 1 | cut -f 1)
+    fi
+    ytdl=1
+}
+
+hindi_link() {
+    need_ytdlp
+    info "Searching Hindi dub for episode $ep_no..."
+    sources="$(find_hindi_sources "$ep_no")"
+    [ -n "$sources" ] || return 1
+    pick_source
+}
+
+custom_link() {
+    [ -f "$providers_file" ] || return 1
+    sources="$(custom_sources "$ep_no")"
+    [ -n "$sources" ] || return 1
+    pick_source
+}
+
+# PROVIDER: MIRURO (english dub, japanese original with english subs; scraped as in ani-cli)
+
+#shellcheck disable=SC2086
+miruro_curl() {
+    _curl_status=0
+    _response="$($curl_exe -sL -A "$agent" --max-time 10 \
+        -w ' %{http_code}' "$@")" || _curl_status=$?
+
+    _http_code=${_response##* }
+    _response=${_response% *}
+
+    if [ "$_curl_status" -ne 0 ]; then
+        case "$_http_code" in
+            [1-5][0-9][0-9]) _detail="HTTP $_http_code" ;;
+            *) _detail="no HTTP response" ;;
+        esac
+        die "Connection error: could not fetch $1 ($_detail; curl exit $_curl_status)"
+    fi
+
+    if printf "%s" "$_response" | grep -qi "<title>Just a moment"; then
+        [ "$curl_exe" = "curl" ] && die "Blocked by cloudflare. Try installing curl-impersonate"
+        die "Blocked by cloudflare."
+    fi
+    case "$_http_code" in
+        2??) ;;
+        *) die "Request failed: HTTP $_http_code from $1" ;;
+    esac
+
+    printf "%s" "$_response"
+}
+
+miruro_search() {
+    _se_page="$(miruro_curl "$miruro_base/search" --get --data-urlencode "q=$1")" || return 1
+    printf "%s" "$_se_page" | grep 'items:\[' | sed 's/.*items:\[//; s/\],entityItems:.*//; s/},{id:"/}\n{id:"/g' |
+        sed -nE 's/^\{id:"([^"]+)".*external_ids:\{(.*)\},title:\{(.*)\},format:.*/\1:\n\2\n\3/
+            s/^(.*\n.*\n).*english:"([^"]+)".*/\1\2/
+            s/^(.*\n.*\n).*romaji:"([^"]*)".*/\1\2/
+            s/^(.*)\n(.*mal:\["([^"]+)"\].*\n)/\1\3\n\2/
+            s/^(.*)\n.*anilist:\["([^"]+)"\].*\n(.*)$/\2:\1\t\3/p'
+}
+
+# finds the provider address ("anilist:miruro:mal") of the selected AniList entry
+miruro_resolve() {
+    for _mr_t in "$title_en" "$title_ro"; do
+        [ -n "$_mr_t" ] || continue
+        _mr_res="$(miruro_search "$_mr_t")" || continue
+        _mr_addr="$(printf "%s\n" "$_mr_res" | grep -m 1 "^$anime_id:" | cut -f 1)"
+        [ -n "$_mr_addr" ] && printf "%s" "$_mr_addr" && return 0
+    done
+    return 1
+}
+
+miruro_episodes() {
+    _ep_show="${1#*:}"
+    _ep_show="${_ep_show%%:*}"
+    _ep_page="$(miruro_curl "$miruro_base/watch/$_ep_show/x?ep=1")" || return 1
+    printf "%s" "$_ep_page" | grep -oE '[,{;]number:[0-9]+([.][0-9]+)?|[.]number=[0-9]+([.][0-9]+)?' |
+        sed 's/^[,{;]number://; s/^[.]number=//' | LC_ALL=C sort -nu
+}
+
+miruro_m3u8() {
+    [ "${1#*#EXTM3U}" != "$1" ] || return 1
+    _m3u8_list="$(printf "%s\n" "$1" | tr -d '\r')"
+    _m3u8_base="${2%%\?*}"
+    _m3u8_abs="s|>//|>https://|; s|>/|>$(printf "%s" "$2" | cut -d / -f 1-3)/|; \|>https*://|!s|>|>${_m3u8_base%/*}/|"
+    _m3u8_audio="$(printf "%s\n" "$_m3u8_list" | grep '^#EXT-X-MEDIA:.*TYPE=AUDIO' | grep -m 1 'DEFAULT=YES')"
+    [ -z "$_m3u8_audio" ] && _m3u8_audio="$(printf "%s\n" "$_m3u8_list" | grep -m 1 '^#EXT-X-MEDIA:.*TYPE=AUDIO')"
+    _m3u8_audio="$(printf "%s" "$_m3u8_audio" | sed -nE 's/.*URI="([^"]*)".*/>\1/p' | sed "$_m3u8_abs" | cut -c 2-)"
+    links="$(printf "%s\n" "$_m3u8_list" | sed -nE '/^#EXT-X-STREAM-INF:/{s/.*RESOLUTION=[0-9]+x([0-9]+).*/\1p/;s/^#.*/default/;N;s/\n([^#[:space:]])/ >\1/p;}' |
+        sed "$_m3u8_abs" | sort -s -k 1,1nr)"
+    [ -n "$links" ] || links="default >$2"
+}
+
+# $1 = episode, $2 = sub or dub
+miruro_media() {
+    _me_show="${m_addr#*:}"
+    _me_page=$(miruro_curl "$miruro_base/watch/${_me_show%%:*}/x?ep=$1") || return 1
+    _me_hoisted=$(printf "%s\n" "$_me_page" | grep -m 1 'tracks:\[' | sed 's/tracks:\[.*//')
+    _me_tracks=$(printf "%s\n" "$_me_page" | grep 'tracks:\[' | sed 's/.*tracks:\[//; s/\],config:.*//; s/{track:"/\n{track:"/g')
+    _me_wanted="ssub sub"
+    [ "$2" = "dub" ] && _me_wanted="dub"
+    for _me_kind in $_me_wanted; do
+        _me_links=$(printf "%s\n" "$_me_tracks" | grep -m 1 -F "{track:\"$_me_kind\"" |
+            sed 's/{provider:"/\n{provider:"/g' | grep '^{provider:"' |
+            while IFS= read -r _me_prov; do
+                _me_sub=$(printf "%s\n" "$_me_prov" | sed 's/} *, *{/}\n{/g' |
+                    grep -E 'language:"en(-[^"]+|g)?"|language:"[Ee]nglish"|label:"[Ee]nglish' | sed -n '1h;/[,{]default:true[,}]/h;$!d;x;s/.*file:"\([^"]*\)".*/\1/p')
+                if [ -z "$_me_sub" ]; then
+                    _me_var=$(printf "%s\n" "$_me_prov" | sed -n 's/.*subtitles:\([a-z]\)[,}].*/\1/p' | head -n 1)
+                    [ -n "$_me_var" ] && _me_sub=$(printf "%s\n" "$_me_hoisted" | grep -o "$_me_var"'\[[0-9]*\]={language:"en[^;]*' |
+                        sed -n '1h;/[,{]default:true[,}]/h;$!d;x;s/.*file:"\([^"]*\)".*/\1/p')
+                fi
+                printf "%s\n" "$_me_prov" | sed 's/{server:"/\n{server:"/g' | grep '^{server:"' |
+                    while IFS= read -r _me_srv; do
+                        _me_name=$(printf "%s\n" "$_me_srv" | cut -d '"' -f 2)
+                        [ -n "$_me_name" ] || continue
+                        _me_refr=$(printf "%s\n" "$_me_srv" | sed -nE 's/.*Referer:"([^"]*)".*/\1/p')
+                        _me_origin=$(printf "%s\n" "$_me_srv" | sed -nE 's/.*Origin:"([^"]*)".*/\1/p')
+                        [ -n "$_me_origin" ] || _me_origin=$(printf "%s" "$_me_refr" | sed -nE 's|^(https?://[^/]+).*|\1|p')
+                        printf "%s\n" "$_me_srv" | grep -o 'streams:\[[^]]*\]' | head -n 1 |
+                            sed 's/^streams:\[//; s/\]$//; s/},{url:"/}\n{url:"/g' | grep '^{url:"' |
+                            while IFS= read -r _me_stream; do
+                                _me_url=$(printf "%s\n" "$_me_stream" | sed -nE 's/.*url:"([^"]+)".*/\1/p')
+                                [ -n "$_me_url" ] || continue
+                                if printf "%s\n" "$_me_stream" | sed -nE 's/.*format:"([^"]+)".*/\1/p' | grep -q hls; then
+                                    _me_playlist=$(miruro_curl ${_me_origin:+-H "Origin: $_me_origin"} \
+                                        ${_me_refr:+-H "Referer: $_me_refr"} "$_me_url" 2>/dev/null) || continue
+                                    miruro_m3u8 "$_me_playlist" "$_me_url" || continue
+                                    _me_hls=1
+                                else
+                                    _me_q=$(printf "%s\n" "$_me_stream" | sed -nE 's/.*quality:"([^"]+)".*/\1/p')
+                                    links="${_me_q:-default} >${_me_url}"
+                                    _m3u8_audio=""
+                                    _me_hls=0
+                                fi
+                                printf "%s\n" "$links" | while IFS= read -r _me_line; do
+                                    printf '%s %s %s|%s|%s|%s|%s|%s\n' "${_me_line%% *}" "$_me_name" \
+                                        "${_me_line#* }" "$_me_refr" "$_me_origin" "$_me_hls" "$_m3u8_audio" "$_me_sub"
+                                done
+                            done
+                    done
+            done)
+        [ -n "$_me_links" ] && break
+    done
+    [ -n "$_me_links" ] || return 1
+    links=$(printf "%s\n" "$_me_links" | sort -s -k 1,1nr)
+}
+
+# select the quality according to the setting
+select_quality() {
+    case "$1" in
+        best) _result=$(printf "%s" "$links" | head -n 1) ;;
+        worst) _result=$(printf "%s" "$links" | grep -E '^[0-9]{3,4}' | tail -n 1) ;;
+        *) _result=$(printf "%s" "$links" | grep -m 1 -F "$1") ;;
+    esac
+    [ -z "$_result" ] && warn "$1 not found, defaulting to best" && _result=$(printf "%s" "$links" | head -n 1)
+    _q="${_result%% *}"
+    [ -z "${_result##*|}" ] &&
+        _result="$(printf "%s\n" "$links" | grep -m 1 "^$_q .*[^|]$" || printf "%s" "$_result")"
+
+    IFS='|' read -r _result refr origin hls audio_link sub_link <<EOF
+$_result
+EOF
+    video_link=$(printf "%s" "$_result" | cut -d ">" -f 2)
+}
+
+miruro_link() {
+    [ -n "$m_addr" ] || return 1
+    _ml_mode="sub"
+    [ "$lang" = "english" ] && _ml_mode="dub"
+    miruro_media "$ep_no" "$_ml_mode" || return 1
+    info "miruro links fetched"
+    select_quality "$quality"
+    [ -n "$video_link" ]
+}
+
+# FINDING THE VIDEO
+
+get_video_link() {
+    video_link="" refr="" origin="" hls=0 audio_link="" sub_link="" ytdl=0 links="" sources=""
+    case "$lang" in
+        hindi) hindi_link ;;
+        *) miruro_link || custom_link ;;
+    esac
+    if [ -z "$video_link" ]; then
+        case "$lang" in
+            hindi) die "No Hindi dub found for episode $ep_no! (many anime have no official Hindi dub online, and dubs come out later than the original)" ;;
+            english) die "No English dub found for episode $ep_no! (dubs usually come out later than the subbed episode)" ;;
+            *) die "No sources found for episode $ep_no!" ;;
+        esac
+    fi
+}
+
+# HISTORY
+
+# history line: episode \t al:<anilist id> \t title \t language
+# prints: <anilist id>|<language> \t title [language] - episode <next>
+process_hist_entry() {
+    case "$ep_no" in
+        '' | *[!0-9]*) return 1 ;;
+    esac
+    [ -n "$hlang" ] || hlang="japanese"
+    [ -z "$lang" ] || [ "$hlang" = "$lang" ] || return 1
+    _al="${anime_id#al:}"
+    _row="$(anilist_info "$_al")" || return 1
+    _released="$(printf "%s" "$_row" | cut -f 3)"
+    _next=$((ep_no + 1))
+    [ "$_next" -le "${_released:-0}" ] && printf "%s|%s\t%s [%s] - episode %s\n" "$_al" "$hlang" "$anime_title" "$hlang" "$_next"
+}
+
+update_history() {
+    _title=$(printf '%s' "$anime_title" | tr '\n\r' '  ')
+    while IFS="$tab" read -r e i t l _ || [ -n "$e" ]; do
+        [ -n "$e" ] || continue
+        [ "${i#al:}" = "$anime_id" ] && [ "${l:-japanese}" = "$lang" ] && continue
+        printf '%s\t%s\t%s\t%s\n' "$e" "$i" "$t" "${l:-japanese}"
+    done <"$histfile" >"${histfile}.new"
+    printf "%s\tal:%s\t%s\t%s\n" "$ep_no" "$anime_id" "$_title" "$lang" >>"${histfile}.new" && mv "${histfile}.new" "$histfile"
+}
+
+# PLAYING
+
+# $1 = video link, prints a direct media url for players that cannot resolve pages themselves
+resolve_direct() {
+    need_ytdlp
+    _direct="$("$ytdlp_exe" --no-playlist -f "$(ytdl_format_single "$quality")" -g "$1" 2>/dev/null | head -n 1)"
+    [ -n "$_direct" ] || die "Could not resolve a direct link for $player_function"
+    printf "%s" "$_direct"
+}
+
+# shellcheck disable=SC2086
+# $1 = video link, $2 = video name, $3 = extra flags
+download() {
+    _name="$(printf "%s" "$2" | tr '<>:"/\\|?*' '_')"
+    if [ "$ytdl" = 1 ]; then
+        need_ytdlp
+        "$ytdlp_exe" --no-playlist -f "$(ytdl_format "$quality")" --merge-output-format mp4 \
+            -P "$download_dir" -P "temp:$tmp_dir" -o "$_name.%(ext)s" $3 "$1"
+        return
+    fi
+    _vtt="$tmp_dir/$_name.vtt" _subbed="$tmp_dir/$_name.subbed.mp4"
+    { [ -n "$sub_link" ] && $curl_exe -fsSL -A "$agent" -e "$refr" ${origin:+-H "Origin: $origin"} --max-time 10 "$sub_link" -o "$_vtt"; } || rm -f "$_vtt"
+    _origin_hdr="${origin:+Origin: $origin}"
+    _ffmpeg_location="$(command -v "$ffmpeg_exe")"
+    { [ -z "$audio_link" ] && command -v "yt-dlp" >/dev/null && yt-dlp --ffmpeg-location "$_ffmpeg_location" --referer "$refr" ${origin:+--add-header "Origin: $origin"} "$1" --no-skip-unavailable-fragments --fragment-retries infinite -N 16 -P "$download_dir" -P "temp:$tmp_dir" -o "$_name.mp4" $3; } || {
+        _extpicky=""
+        [ "$hls" = 1 ] && "$ffmpeg_exe" -hide_banner -h demuxer=hls 2>/dev/null | grep -q extension_picky && _extpicky="-extension_picky 0"
+        $ffmpeg_exe $_extpicky -referer "$refr" -headers "$_origin_hdr" -loglevel error -stats -i "$1" ${audio_link:+$_extpicky -referer "$refr" -headers "$_origin_hdr" -i "$audio_link"} -c copy "$download_dir/$_name.mp4" $3
+    } || {
+        rm -f "$_vtt"
+        return 1
+    }
+    [ -f "$_vtt" ] && $ffmpeg_exe -y -loglevel error -i "$download_dir/$_name.mp4" -i "$_vtt" -map 0 -map -0:s -map 1 -c copy -c:s mov_text "$_subbed" && mv "$_subbed" "$download_dir/$_name.mp4" && rm "$_vtt"
+    [ -f "$_vtt" ] && mv "$_vtt" "$download_dir/$_name.vtt"
+    rm -f "$_subbed"
+}
+
+# mpv-android takes no options from the intent, so they go through a file the user includes in mpv.conf
+# shellcheck disable=SC2086
+android_mpv() {
+    _conf_dir="/storage/emulated/0/mpv"
+    if [ -w "${_conf_dir%/mpv}" ]; then
+        [ -d "$_conf_dir" ] || mkdir "$_conf_dir"
+        printf "referrer=%s\n%s\n%s\n%s\n" "$refr" "${origin:+http-header-fields=Origin: $origin}" "${sub_link:+sub-file=$sub_link}" "${audio_link:+audio-file=$audio_link}" >"$_conf_dir/mpv.config.mp4"
+    fi
+    nohup am start --user 0 -a android.intent.action.VIEW -d "$video_link" -n is.xyz.mpv/.MPVActivity -e "title" "$_title_full" $player_extra_flags >/dev/null 2>&1 &
+}
+
+play_episode() {
+    [ "$log_episode" = 1 ] && [ "$player_function" != "debug" ] && [ "$player_function" != "download" ] && command -v logger >/dev/null && logger -t aniverse "${anime_title} ${ep_no} (${lang})"
+    [ -z "$video_link" ] && get_video_link
+    replay="$video_link"
+    skip_flag=""
+    [ "$skip_intro" = 1 ] && [ "${mal_id:-0}" -gt 0 ] 2>/dev/null && skip_flag="$(ani-skip -i "$mal_id" -e "$ep_no")"
+    # wait for the previous player to close (in range selection)
+    wait
+    _title_full="${anime_title} Episode ${ep_no} (${lang})"
+    _ytdl_flag="" _iytdl_flag="" _hdr="" _ihdr="" _hls_flag="" _ihls_flag=""
+    if [ "$ytdl" = 1 ]; then
+        _fmt="$(ytdl_format "$quality")"
+        _ytdl_flag="--ytdl-format=$_fmt"
+        _iytdl_flag="--mpv-ytdl-format=$_fmt"
+        case "$player_function" in
+            debug | download) ;;
+            android*) video_link="$(resolve_direct "$video_link")" || exit 1 ;;
+            *mpv* | *iina* | *yncpla*) ;; # these resolve the page with their own yt-dlp
+            *) video_link="$(resolve_direct "$video_link")" || exit 1 ;;
+        esac
+    fi
+    [ -n "$origin" ] && _hdr="--http-header-fields=Origin: $origin" && _ihdr="--mpv-http-header-fields=Origin: $origin"
+    [ "$hls" = 1 ] && [ -z "$sub_link" ] && _hls_flag="--demuxer-lavf-format=hls" && _ihls_flag="--mpv-demuxer-lavf-format=hls"
+    # shellcheck disable=SC2086
+    case "$player_function" in
+        debug) printf "Language:\n%s\nAll links:\n%s\nSelected link:\n%s\nAudio:\n%s\nSubtitles:\n%s\n" "$lang" "${links:-$sources}" "$video_link" "$audio_link" "$sub_link" ;;
+        android_mpv) android_mpv ;;
+        android_vlc) nohup am start --user 0 -a android.intent.action.VIEW -d "$video_link" -n org.videolan.vlc/org.videolan.vlc.gui.video.VideoPlayerActivity -e "title" "$_title_full" $player_extra_flags >/dev/null 2>&1 & ;;
+        *flatpak*mpv*) flatpak run io.mpv.Mpv ${refr:+--referrer="$refr"} ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} ${_ytdl_flag:+"$_ytdl_flag"} $skip_flag $player_extra_flags --force-media-title="$_title_full" "$video_link" >/dev/null 2>&1 & ;;
+        *mpv*)
+            if [ "$no_detach" = 0 ]; then
+                nohup $player_function ${refr:+--referrer="$refr"} ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} ${_ytdl_flag:+"$_ytdl_flag"} $skip_flag $player_extra_flags --force-media-title="$_title_full" "$video_link" >/dev/null 2>&1 &
+            else
+                $player_function ${refr:+--referrer="$refr"} ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} ${_ytdl_flag:+"$_ytdl_flag"} $skip_flag $player_extra_flags --force-media-title="$_title_full" "$video_link"
+                mpv_exitcode=$?
+                [ "$exit_after_play" = 1 ] && [ -z "$_range" ] && exit "$mpv_exitcode"
+            fi
+            ;;
+        *iina*)
+            # mpv splits sub-files on ':', so the url has to be escaped for iina
+            _sub_iina="$(printf "%s" "$sub_link" | sed 's|:|\\:|g')"
+            _audio_iina="$(printf "%s" "$audio_link" | sed 's|:|\\:|g')"
+            if pgrep -f "IINA" >/dev/null 2>&1; then
+                # omit --keep-running when an IINA instance exists to prevent hanging
+                nohup $player_function ${refr:+--mpv-referrer="$refr"} ${_ihdr:+"$_ihdr"} ${_ihls_flag:+"$_ihls_flag"} ${_audio_iina:+--mpv-audio-files="$_audio_iina"} ${_sub_iina:+--mpv-sub-files="$_sub_iina"} ${_iytdl_flag:+"$_iytdl_flag"} $player_extra_flags --no-stdin --mpv-force-media-title="$_title_full" "$video_link" >/dev/null 2>&1 &
+            else
+                nohup $player_function ${refr:+--mpv-referrer="$refr"} ${_ihdr:+"$_ihdr"} ${_ihls_flag:+"$_ihls_flag"} ${_audio_iina:+--mpv-audio-files="$_audio_iina"} ${_sub_iina:+--mpv-sub-files="$_sub_iina"} ${_iytdl_flag:+"$_iytdl_flag"} $player_extra_flags --no-stdin --keep-running --mpv-force-media-title="$_title_full" "$video_link" >/dev/null 2>&1 &
+            fi
+            ;;
+        *vlc*)
+            _slave="${sub_link}${audio_link:+${sub_link:+#}$audio_link}"
+            nohup $player_function ${refr:+--http-referrer="$refr"} $player_extra_flags --play-and-exit --meta-title="$_title_full" "$video_link" ${_slave:+":input-slave=$_slave"} >/dev/null 2>&1 &
+            ;;
+        *yncpla*) nohup $player_function $player_extra_flags "$video_link" -- $skip_flag ${refr:+--referrer="$refr"} ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} ${_ytdl_flag:+"$_ytdl_flag"} --force-media-title="$_title_full" >/dev/null 2>&1 & ;;
+        download) "$player_function" "$video_link" "${anime_title} Episode ${ep_no} ${lang}" $player_extra_flags ;;
+        catt) nohup catt cast $player_extra_flags "$video_link" >/dev/null 2>&1 & ;;
+        iSH)
+            printf "\033]8;;vlc://%s\a~~~~~~~~~~~~~~~~~~~~\n~ Tap to open VLC ~\n~~~~~~~~~~~~~~~~~~~~\033]8;;\a\n" "$video_link"
+            sleep 5
+            ;;
+        *) nohup $player_function $player_extra_flags "$video_link" >/dev/null 2>&1 & ;;
+    esac
+    unset video_link
+    update_history
+    [ "$menu_program" != "fzf" ] && wait
+}
+
+play() {
+    _start=$(printf "%s" "$ep_no" | grep -Eo '^(-1|[0-9]+(\.[0-9]+)?)')
+    _end=$(printf "%s" "$ep_no" | grep -Eo '(-1|[0-9]+(\.[0-9]+)?)$')
+    [ "$_start" = "-1" ] && ep_no=$(printf "%s" "$ep_list" | tail -n 1) && unset _start
+    [ -z "$_end" ] || [ "$_end" = "$_start" ] && unset _start _end
+    [ "$_start" = "0" ] && _start=$(printf "%s" "$ep_list" | head -n 1)
+    [ "$_end" = "-1" ] && _end=$(printf "%s" "$ep_list" | tail -n 1)
+    _line_count=$(printf "%s\n" "$ep_no" | wc -l | tr -d "[:space:]")
+    if [ "$_line_count" != 1 ] || [ -n "$_start" ]; then
+        [ -z "$_start" ] && _start=$(printf "%s\n" "$ep_no" | head -n 1)
+        [ -z "$_end" ] && _end=$(printf "%s\n" "$ep_no" | tail -n 1)
+        _range=$(printf "%s\n" "$ep_list" | sed -nE "/^${_start}\$/,/^${_end}\$/p")
+        [ -z "$_range" ] && die "Invalid range!"
+        [ "$(printf "%s\n" "$_range" | tail -n 1 || true)" = "$_end" ] || die "Invalid range: episode $_end not found!"
+        for i in $_range; do
+            tput clear
+            ep_no=$i
+            info "Playing episode $ep_no..."
+            [ "$i" = "$_end" ] && unset _range
+            play_episode
+        done
+    else
+        printf "%s" "$ep_list" | grep -q "^$ep_no$" || die "Invalid episode!"
+        play_episode
+    fi
+    # moves up to stored position and deletes to end
+    [ "$player_function" != "debug" ] && [ "$player_function" != "download" ] && tput rc && tput ed
+}
+
+# MAIN
+
+# setup
+tab="$(printf '\t')"
+anilist_api="https://graphql.anilist.co"
+miruro_base="https://miruro.cx"
+agent_al="aniverse/$version_number"
+agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+config_dir="${ANIVERSE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/aniverse}"
+# optional config file with plain `export ANIVERSE_...=...` lines
+# shellcheck disable=SC1091
+[ -f "$config_dir/config" ] && . "$config_dir/config"
+sources_file="$config_dir/sources.tsv"
+providers_file="$config_dir/providers.tsv"
+
+lang="${ANIVERSE_LANG:-}"
+download_dir="${ANIVERSE_DOWNLOAD_DIR:-.}"
+tmp_dir="${ANIVERSE_TMP_DIR:-.}"
+log_episode="${ANIVERSE_LOG:-1}"
+quality="${ANIVERSE_QUALITY:-best}"
+exact_match="${ANIVERSE_EXACT:-0}"
+season="${ANIVERSE_SEASON:-1}"
+hindi_keyword="${ANIVERSE_HINDI_KEYWORD:-hindi}"
+search_depth="${ANIVERSE_SEARCH_DEPTH:-15}"
+min_duration="${ANIVERSE_MIN_DURATION:-600}"
+channel_filter="${ANIVERSE_CHANNEL_FILTER-muse}"
+pick="${ANIVERSE_PICK:-0}"
+update_url="${ANIVERSE_UPDATE_URL:-}"
+no_logo="${ANIVERSE_NO_LOGO:-0}"
+ytdlp_exe=""
+m_addr=""
+mal_id=""
+
+curl_exe=$(dep_ch_failover "curl_firefox135,curl_chrome136,curl_chrome116,curl_ff117,curl") || die "Program curl not found"
+
+case "$(uname -a | cut -d " " -f 1,3-)" in
+    *Darwin*)
+        player_function="${ANIVERSE_PLAYER:-$(dep_ch_failover "iina,/Applications/IINA.app/Contents/MacOS/iina-cli,mpv,vlc")}" || die 'No player found. Looked for iina, mpv and vlc'
+        ;;                                                                 # mac OS
+    *ndroid*) player_function="${ANIVERSE_PLAYER:-android_mpv}" ;;         # Android OS (termux)
+    *MINGW* | *WSL2*) player_function="${ANIVERSE_PLAYER:-$(dep_ch_failover "mpv,mpv.exe")}" || die 'No player found. Looked for mpv and mpv.exe' ;; # Windows OS
+    *ish*)
+        player_function="${ANIVERSE_PLAYER:-iSH}"
+        curl_exe=$(dep_ch_failover "curl_safari260_ios,$curl_exe")
+        ;;                                                                                                                                                                                               # iOS (iSH)
+    *) player_function="${ANIVERSE_PLAYER:-$(dep_ch_failover "mpv,$HOME/.local/share/flatpak/app/io.mpv.Mpv/,/var/lib/flatpak/app/io.mpv.Mpv/,vlc")}" || die 'No player found. Looked for mpv and vlc' ;; # Linux OS
+esac
+
+player_extra_flags="${ANIVERSE_PLAYER_FLAGS:-""}"
+no_detach="${ANIVERSE_NO_DETACH:-0}"
+exit_after_play="${ANIVERSE_EXIT_AFTER_PLAY:-0}"
+skip_intro="${ANIVERSE_SKIP_INTRO:-0}"
+menu_program="${ANIVERSE_MENU:-fzf}"
+menu_extra_flags="${ANIVERSE_MENU_FLAGS:-""}"
+
+# not opening from a terminal
+if [ ! -t 0 ]; then
+    command -v dmenu >/dev/null && menu_program=dmenu
+    command -v rofi >/dev/null && menu_program=rofi
+fi
+
+hist_dir="${ANIVERSE_HIST_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/aniverse}"
+[ ! -d "$hist_dir" ] && mkdir -p "$hist_dir"
+histfile="$hist_dir/aniverse-hsts"
+[ ! -f "$histfile" ] && : >"$histfile"
+
+source="${ANIVERSE_DEFAULT_SOURCE:-search}"
+
+if [ -n "$lang" ]; then
+    lang="$(norm_lang "$lang")" || die "Unknown ANIVERSE_LANG '$ANIVERSE_LANG' (use hindi, english or japanese)"
+fi
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -L | --lang)
+            [ $# -lt 2 ] && die "missing argument!"
+            lang="$(norm_lang "$2")" || die "Unknown language '$2' (use hindi, english or japanese)"
+            shift
+            ;;
+        --hindi) lang="hindi" ;;
+        --english | --dub) lang="english" ;;
+        --japanese | --sub) lang="japanese" ;;
+        -v | --vlc)
+            case "$(uname -a | cut -d " " -f 1,3-)" in
+                *ndroid*) player_function="android_vlc" ;;
+                MINGW* | *WSL2*) player_function="vlc.exe" ;;
+                *ish*) player_function="iSH" ;;
+                *) player_function="vlc" ;;
+            esac
+            ;;
+        -s | --syncplay)
+            case "$(uname -s)" in
+                Darwin*) player_function="/Applications/Syncplay.app/Contents/MacOS/syncplay" ;;
+                MINGW* | *Msys)
+                    export PATH="$PATH":"/c/Program Files (x86)/Syncplay/"
+                    player_function="syncplay.exe"
+                    ;;
+                *) player_function="syncplay" ;;
+            esac
+            ;;
+        -q | --quality)
+            [ $# -lt 2 ] && die "missing argument!"
+            quality="$2"
+            shift
+            ;;
+        -S | --select-nth)
+            [ $# -lt 2 ] && die "missing argument!"
+            index="$2"
+            shift
+            ;;
+        -c | --continue) source=history ;;
+        -d | --download)
+            player_function=download
+            ;;
+        -D | --delete)
+            : >"$histfile"
+            exit 0
+            ;;
+        -l | --logview)
+            case "$(uname -s)" in
+                Darwin*) log show --predicate 'process == "logger"' ;;
+                Linux*) journalctl -t aniverse ;;
+                *) die "Logger not implemented for your platform" ;;
+            esac
+            exit 0
+            ;;
+        -V | --version) version_info ;;
+        -h | --help) help_info ;;
+        -e | --episode | -r | --range)
+            [ $# -lt 2 ] && die "missing argument!"
+            ep_no="$2"
+            shift
+            ;;
+        --pick) pick=1 ;;
+        --channel)
+            [ $# -lt 2 ] && die "missing argument!"
+            channel_filter="$2"
+            shift
+            ;;
+        --any-channel) channel_filter="" ;;
+        --no-detach) no_detach=1 ;;
+        --exit-after-play) exit_after_play=1 && no_detach=1 ;;
+        --rofi) menu_program=rofi ;;
+        --dmenu) menu_program=dmenu ;;
+        --skip) skip_intro=1 ;;
+        --no-logo) no_logo=1 ;;
+        -N | --nextep-countdown) source=nextep ;;
+        -U | --update)
+            dep_ch "patch"
+            update_script
+            ;;
+        *) query="$(printf "%s" "$query $1" | sed 's|^ ||')" ;;
+    esac
+    shift
+done
+
+[ "$menu_program" = "fzf" ] && menu_multi_flag="-m"
+[ "$menu_program" = "rofi" ] && menu_multi_flag="-multi-select"
+
+show_logo
+
+info "Checking dependencies..."
+dep_ch "sed"
+dep_ch "grep"
+dep_ch "jq"
+dep_ch "curl"
+[ "$skip_intro" = 1 ] && dep_ch "ani-skip"
+dep_ch "$menu_program" # TODO: use dep_ch_failover to iterate through options
+
+case "$player_function" in
+    debug) ;;
+    download) ffmpeg_exe=$(dep_ch_failover "ffmpeg,ffmpeg9,ffmpeg8,ffmpeg7") || die "ffmpeg not found" ;;
+    android*) printf "\33[2K\rChecking of players on Android is disabled.\nmpv needs include=\"/storage/emulated/0/mpv/mpv.config.mp4\" in its mpv.conf, see the readme.\n" ;;
+    *iSH*) printf "\33[2K\rChecking of players on iOS is disabled\n" ;;
+    *flatpak*mpv*) dep_ch "flatpak" ;;
+    *) dep_ch "$player_function" ;;
+esac
+
+# idk where to put this, so I put it here...
+trap 'cleanup; exit 1' INT HUP TERM
+
+# searching
+case "$source" in
+    history)
+        anime_list=$(while IFS="$tab" read -r ep_no anime_id anime_title hlang _ || [ -n "$ep_no" ]; do
+            process_hist_entry &
+        done <"$histfile")
+        [ -z "$anime_list" ] && die "No unwatched series in history!"
+        [ -z "${index##*[!0-9]*}" ] && anime_key=$(printf "%s" "$anime_list" | nl -w 2 | sed 's/^[[:space:]]//' | nth "Select anime: " | cut -f 1)
+        [ -z "${index##*[!0-9]*}" ] || anime_key=$(printf "%s" "$anime_list" | sed -n "${index}p" | cut -f 1)
+        [ -z "$anime_key" ] && exit 1
+        anime_id="${anime_key%|*}"
+        lang="${anime_key#*|}"
+        anime_title=$(printf "%s" "$anime_list" | grep "^$anime_key	" | cut -f 2 | sed 's| \[[a-z]*\] - episode.*||')
+        ep_no=$(printf "%s" "$anime_list" | grep "^$anime_key	" | sed -nE 's/.*- episode (.+)$/\1/p')
+        ;;
+    *)
+        if [ "$menu_program" = "fzf" ]; then
+            while [ -z "$query" ]; do
+                printf "\33[2K\r\033[1;36mSearch anime: \033[0m" && read -r query || [ -n "$query" ] || exit 1
+            done
+        else
+            [ -z "$query" ] && query=$(: | menu "Search anime: " "" "$menu_extra_flags")
+            [ -z "$query" ] && exit 1
+        fi
+        # for checking new releases by specifying anime name
+        [ "$source" = "nextep" ] && time_until_next_ep "$query"
+
+        [ -z "$lang" ] && choose_lang
+
+        anime_list=$(anilist_search "$query") || exit 1
+        [ -z "$anime_list" ] && die "No results found!"
+        if [ "$exact_match" = 1 ]; then
+            _query_norm="$(printf "%s" "$query" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ *//;s/ *$//')"
+            anime_list="$(printf "%s\n" "$anime_list" | while IFS="$tab" read -r _id _title; do
+                _title_norm="$(printf "%s" "$_title" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ *//;s/ *$//')"
+                [ "$_title_norm" = "$_query_norm" ] && printf "%s\t%s\n" "$_id" "$_title"
+            done)"
+            [ -z "$anime_list" ] && die "No exact match found for '$query'!"
+        fi
+        [ "$index" -eq "$index" ] 2>/dev/null && result=$(printf "%s" "$anime_list" | sed -n "${index}p")
+        [ -z "$index" ] && result=$(printf "%s" "$anime_list" | nl -w 2 | sed 's/^[[:space:]]//' | nth "Select anime: ")
+        [ -z "$result" ] && die "Invalid anime selection"
+        anime_title="$(printf "%s" "$result" | cut -f 2)"
+        anime_id="$(printf "%s" "$result" | cut -f 1)"
+        ;;
+esac
+
+[ "$lang" = "hindi" ] && need_ytdlp
+
+anime_row="$(anilist_info "$anime_id")"
+[ -z "$anime_row" ] && die "Could not fetch details for '$anime_title'!"
+IFS="$tab" read -r title_en title_ro released _ _ _ id_mal <<EOF
+$anime_row
+EOF
+[ "${id_mal:-0}" -gt 0 ] 2>/dev/null && mal_id="$id_mal"
+
+# episode list: from the provider when it has one, from AniList otherwise
+ep_list=""
+if [ "$lang" != "hindi" ]; then
+    info "Fetching $lang episodes..."
+    m_addr="$(miruro_resolve)" && ep_list="$(miruro_episodes "$m_addr")"
+    if [ -z "$ep_list" ]; then
+        m_addr=""
+        warn "Could not get the episode list from miruro, falling back to AniList and your custom providers."
+    fi
+    [ -z "$mal_id" ] && [ -n "$m_addr" ] && mal_id="${m_addr##*:}"
+fi
+[ -n "$ep_list" ] || ep_list="$(make_ep_list "${released:-0}")"
+[ -n "$ep_list" ] || die "Episodes not released yet!"
+[ -z "$ep_no" ] && ep_no=$(printf "%s" "$ep_list" | nth "Select episode: " "$menu_multi_flag")
+[ -z "$ep_no" ] && die "Invalid episode selection"
+
+# moves the cursor up one line and clears that line
+tput cuu1 && tput el
+# stores the position of cursor
+tput sc
+
+# playback & loop
+play
+[ "$player_function" = "download" ] || [ "$player_function" = "debug" ] && exit 0
+
+while cmd=$(printf "next\nreplay\nprevious\nselect\nchange_quality\nquit" | nth "Playing episode $ep_no of $anime_title ($lang)... "); do
+    case "$cmd" in
+        next) ep_no=$(printf "%s" "$ep_list" | sed -n "/^${ep_no}$/{n;p;}") 2>/dev/null ;;
+        replay) video_link="$replay" ;;
+        previous) ep_no=$(printf "%s" "$ep_list" | sed -n "/^${ep_no}$/{g;1!p;};h") 2>/dev/null ;;
+        select) ep_no=$(printf "%s" "$ep_list" | nth "Select episode: " "$menu_multi_flag") ;;
+        change_quality)
+            if [ "$ytdl" = 1 ]; then
+                new_quality="$(printf "best\n1080\n720\n480\n360\nworst" | menu "Select Quality: " "" "$menu_extra_flags")"
+                [ -z "$new_quality" ] && die "No quality selected"
+                quality="$new_quality"
+                video_link="$replay"
+            else
+                new_quality="$(printf "%s" "$links" | sed 's| >.*||' | menu "Select Quality: " "" "$menu_extra_flags")"
+                [ -z "$new_quality" ] && die "No quality selected"
+                select_quality "$new_quality"
+            fi
+            ;;
+        *)
+            cleanup
+            exit 0
+            ;;
+    esac
+    [ -z "$ep_no" ] && die "Out of range"
+    play
+done

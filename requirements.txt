@@ -1,0 +1,9 @@
+# AniVerse requirements, one command per line
+# ./install.sh installs whatever is missing using apt, pacman, dnf, zypper, apk, brew or pkg (Termux)
+curl
+jq
+fzf
+mpv
+ffmpeg
+yt-dlp
+# optional: ani-skip (for --skip), rofi / dmenu (for --rofi / --dmenu), syncplay (-s), chafa

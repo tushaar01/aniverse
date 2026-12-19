@@ -1,0 +1,10 @@
+# Copy to ~/.config/aniverse/providers.tsv
+# Your own sources. Nothing is shipped here, you add only sites you are allowed to use.
+# Fields are separated by a TAB:
+# name <TAB> url template <TAB> language (hindi, english, japanese or any; default any)
+#
+# Template placeholders: {slug} = lowercase title with dashes, {season} = ANIVERSE_SEASON, {ep} = episode number
+# For each episode AniVerse checks that the url exists and that yt-dlp can open it.
+#
+# Example:
+# my-site	https://example.com/watch/{slug}/episode-{ep}	hindi
